@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         0click
 // @namespace    https://github.com/mobility22/0click
-// @version      1.36
+// @version      1.37
 // @description  Read-only AutoContour Zero-Click Jobs History summary
 // @match        http://10.240.61.81:18001/*
 // @updateURL    https://raw.githubusercontent.com/mobility22/0click-userscript/main/0click.user.js
@@ -22,15 +22,21 @@
 // @inject-into  page
 // ==/UserScript==
 
-// 0click 1.36 — AutoContour Zero-Click Jobs History summary (read-only)
+// 0click 1.37 — AutoContour Zero-Click Jobs History summary (read-only)
 
 (function () {
   'use strict';
   const TAG = '[0click]';
-  const SCRIPT_VERSION = '1.36';
-  const PANEL_TITLE = '0click 1.36';
+  const SCRIPT_VERSION = '1.37';
+  const PANEL_TITLE = '0click 1.37';
   const PANEL_ID = 'zclick-panel';
+  // (series description, protocol-name substring, template name).
+  // Series compared case-insensitively, trimmed; protocol matches if it contains the substring.
+  const PROTOCOL_OVERRIDES = [
+    ['Scout', 'SRS', 'SRS'],
+  ];
   // (series description, study description, template name); compared case-insensitively, trimmed.
+  // Kept as a fallback when ProtocolName is missing or does not contain the protocol substring.
   const MATCH_OVERRIDES = [
     ['Scout', 'SRS BRAIN', 'SRS'],
   ];
@@ -396,6 +402,7 @@
     if (/^status$/i.test(t)) return 'status';
     if (/^date\s*submitted$/i.test(t)) return 'submitted';
     if (/^runtime$/i.test(t)) return 'runtime';
+    if (/^protocol(\s*name)?$/i.test(t)) return 'protocol';
     return null;
   }
 
@@ -405,6 +412,7 @@
     patientId: ['patientid'],
     series: ['imageseriesdescription', 'seriesdescription', 'seriesdesc', 'series', 'seriesname', 'description'],
     study: ['imagestudydescription', 'studydescription', 'study'],
+    protocol: ['protocolname', 'imageprotocolname', 'protocol'],
     workflow: ['workflow', 'workflowname', 'workflowid', 'workflowchart', 'workflowlabel'],
     template: ['matchedtemplatename', 'template', 'templatename', 'matchingtemplate', 'matchedtemplate', 'templatelabel'],
     status: ['status', 'displaystatus', 'jobstatus', 'state', 'jobstate', 'statusname'],
@@ -448,18 +456,30 @@
   function seriesMatchesOverride(series) {
     const seriesN = norm(series).toLowerCase();
     if (!seriesN) return false;
-    for (const row of MATCH_OVERRIDES) {
-      if (norm(row[0]).toLowerCase() === seriesN) return true;
+    const lists = [PROTOCOL_OVERRIDES, MATCH_OVERRIDES];
+    for (let i = 0; i < lists.length; i++) {
+      for (const row of lists[i]) {
+        if (norm(row[0]).toLowerCase() === seriesN) return true;
+      }
     }
     return false;
   }
-  function matchOverrideTemplate(series, study) {
+  function matchOverrideTemplate(series, study, protocol) {
     const seriesN = norm(series).toLowerCase();
+    if (!seriesN) return null;
+    const protocolN = norm(protocol).toLowerCase();
+    if (protocolN) {
+      for (const row of PROTOCOL_OVERRIDES) {
+        const seriesPat = row[0], needle = row[1], template = row[2];
+        if (norm(seriesPat).toLowerCase() === seriesN && protocolN.indexOf(norm(needle).toLowerCase()) !== -1) return String(template);
+      }
+    }
     const studyN = norm(study).toLowerCase();
-    if (!seriesN || !studyN) return null;
-    for (const row of MATCH_OVERRIDES) {
-      const seriesPat = row[0], studyPat = row[1], template = row[2];
-      if (norm(seriesPat).toLowerCase() === seriesN && norm(studyPat).toLowerCase() === studyN) return String(template);
+    if (studyN) {
+      for (const row of MATCH_OVERRIDES) {
+        const seriesPat = row[0], studyPat = row[1], template = row[2];
+        if (norm(seriesPat).toLowerCase() === seriesN && norm(studyPat).toLowerCase() === studyN) return String(template);
+      }
     }
     return null;
   }
@@ -475,9 +495,10 @@
     }
     const series = pickField(obj, KEYS.series);
     const study = pickField(obj, KEYS.study);
+    const protocol = pickField(obj, KEYS.protocol);
     let template = pickField(obj, KEYS.template);
     let isFailure = pickBool(obj, KEYS.isRuleMatchFailure);
-    const override = matchOverrideTemplate(series, study);
+    const override = matchOverrideTemplate(series, study, protocol);
     if (override) {
       template = override;
       isFailure = false;
@@ -486,6 +507,7 @@
       patient: formatPatient(obj),
       series: series,
       study: study,
+      protocol: protocol,
       workflow: workflowFromJob(obj),
       template: template,
       status: pickField(obj, KEYS.status),
@@ -983,9 +1005,14 @@
       status: get('status'),
       submitted: get('submitted')
     };
-    // DOM tables have no study column, so MATCH_OVERRIDES cannot be applied yet.
-    // Mark override-series rows pending so they are not treated as unmatched/alert.
-    if (map.study == null && seriesMatchesOverride(rec.series)) rec.pendingOverride = true;
+    if (map.study != null) rec.study = get('study');
+    if (map.protocol != null) rec.protocol = get('protocol');
+    // DOM tables often have no study/protocol column, so overrides cannot be applied yet.
+    // If a protocol (or study) value is present, apply the override immediately.
+    // Otherwise mark override-series rows pending so they are not treated as unmatched/alert.
+    const override = matchOverrideTemplate(rec.series, rec.study, rec.protocol);
+    if (override) rec.template = override;
+    else if (map.study == null && map.protocol == null && seriesMatchesOverride(rec.series)) rec.pendingOverride = true;
     return rec;
   }
   function rowsFromContainer(root, withEl) {
@@ -2385,7 +2412,7 @@
       groupByPatient, addPanel, renderBody, panelRoot: () => panelShadow,
       parseSubmittedDate, parseSubmittedDateTime, isWithinLastTwoLocalDays, lastTwoDayRange, prevWeekday, isWeekend, setNow, formatLocalDate,
       inferDateFormat, formatDateWith, mapJobObject, rowsFromPayload, pickCollection,
-      MATCH_OVERRIDES, matchOverrideTemplate, seriesMatchesOverride, workflowFromJob,
+      MATCH_OVERRIDES, PROTOCOL_OVERRIDES, matchOverrideTemplate, seriesMatchesOverride, workflowFromJob,
       isAllowedGet, buildExpandedUrls, nextPageUrl, fetchExpanded, considerResponse,
       hookNetwork, getRowsAndSource, resetApiState, sourceLabel, safePath, debugEnabled,
       shortSeriesLabel, consolidateUnmatched, formatMatchedItems, formatLastSubmitted, latestSubmittedText,

@@ -11,10 +11,10 @@ function check(name, got, expected) {
   console.log((ok ? 'PASS' : 'FAIL') + ' ' + name + ' got ' + JSON.stringify(got) + ' expected ' + JSON.stringify(expected));
 }
 
-check('script @version 1.36', /@version\s+1\.36\b/.test(src), true);
-check('script SCRIPT_VERSION', /const SCRIPT_VERSION = '1\.36'/.test(src), true);
-check('script header comment 0click 1.36', /\/\/ 0click 1\.36\b/.test(src), true);
-check('script PANEL_TITLE', /const PANEL_TITLE = '0click 1\.36'/.test(src), true);
+check('script @version 1.37', /@version\s+1\.37\b/.test(src), true);
+check('script SCRIPT_VERSION', /const SCRIPT_VERSION = '1\.37'/.test(src), true);
+check('script header comment 0click 1.37', /\/\/ 0click 1\.37\b/.test(src), true);
+check('script PANEL_TITLE', /const PANEL_TITLE = '0click 1\.37'/.test(src), true);
 check('script has no ID copied toast text', src.indexOf('ID copied') === -1, true);
 check('script has no whole-row has-error class', src.indexOf('has-error') === -1, true);
 check('script @run-at document-start', /@run-at\s+document-start/.test(src), true);
@@ -50,6 +50,7 @@ const userscriptHeader = src.split('(function ()')[0];
 check('userscript header/metadata has no ROS', /ROS/.test(userscriptHeader), false);
 check('ROS workflow filter logic kept', /function isRosWorkflow/.test(src) && /\/ROS\/i/.test(src), true);
 check('MATCH_OVERRIDES lists Scout + SRS BRAIN -> SRS', /const MATCH_OVERRIDES = \[/.test(src) && src.indexOf("['Scout', 'SRS BRAIN', 'SRS']") !== -1 && /function matchOverrideTemplate/.test(src), true);
+check('PROTOCOL_OVERRIDES lists Scout + SRS substring -> SRS', /const PROTOCOL_OVERRIDES = \[/.test(src) && src.indexOf("['Scout', 'SRS', 'SRS']") !== -1, true);
 const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
 check('README has no ROS', /ROS/.test(readme), false);
 
@@ -245,7 +246,7 @@ function loadApi(html) {
   check('panel host light DOM has no patient text', light.indexOf(P1_NAME) === -1 && light.indexOf(P2_NAME) === -1 && light.indexOf(P1) === -1 && light.indexOf(P2) === -1, true);
   const root = api.panelRoot();
   check('panel uses closed shadow root', !!(root && root.mode === 'closed'), true);
-  check('panel title is 0click 1.36', !!(root && root.querySelector('.title') && root.querySelector('.title').textContent === '0click 1.36'), true);
+  check('panel title is 0click 1.37', !!(root && root.querySelector('.title') && root.querySelector('.title').textContent === '0click 1.37'), true);
   check('panel has refresh button', !!(root && root.querySelector('.refresh')), true);
   check('panel header has no date-range subtitle', !!(root && !root.querySelector('.range')), true);
   check('panel header has no source line', !!(root && !root.querySelector('.source')), true);
@@ -690,6 +691,81 @@ function loadApi(html) {
   check('seriesMatchesOverride folded', api.seriesMatchesOverride(' SCOUT '), true);
   check('seriesMatchesOverride other series', api.seriesMatchesOverride('CT HEAD'), false);
   check('seriesMatchesOverride empty', api.seriesMatchesOverride(''), false);
+
+  const protoRow = api.mapJobObject({
+    patientName: 'GREEN, FAKE',
+    patientId: '777777',
+    imageSeriesDescription: 'Scout',
+    imageStudyDescription: 'FREE TEXT STUDY',
+    protocolName: '1.3 SRS BRAIN - MME',
+    matchedTemplateName: '-',
+    isRuleMatchFailure: true,
+    workflowSettings: { id: 'KP_ROS' },
+    creationTime: '2026-11-12T13:00:00'
+  });
+  check('API job maps protocolName', protoRow.protocol, '1.3 SRS BRAIN - MME');
+  check('Scout + protocol containing SRS is template SRS', protoRow.template, 'SRS');
+  check('Scout + protocol containing SRS clears isRuleMatchFailure', protoRow.isRuleMatchFailure, false);
+  check('Scout + protocol containing SRS is a matched template', api.isMatchedTemplate(protoRow.template), true);
+  const todayProto = api.summarizeDay([protoRow], 'today', NOW);
+  const yestProto = api.summarizeDay([protoRow], 'yesterday', NOW);
+  check('Scout + protocol containing SRS is not unmatched-only', api.unmatchedOnlyPatients(todayProto, yestProto), []);
+  const matchedProto = api.matchedAllPatients(todayProto, yestProto);
+  check('Scout + protocol containing SRS is a matched alert patient', matchedProto.length === 1 && matchedProto[0].patient === P_SCOUT && matchedProto[0].kind === 'matched', true);
+
+  const protoAlias = api.mapJobObject({
+    imageSeriesDescription: 'Scout',
+    imageStudyDescription: 'RANDOM TYPED',
+    ProtocolName: '1.3 srs brain - mme',
+    matchedTemplateName: '-',
+    isRuleMatchFailure: true
+  });
+  check('ProtocolName alias and folded case still match', protoAlias.template === 'SRS' && protoAlias.isRuleMatchFailure === false, true);
+  const protoImg = api.mapJobObject({
+    imageSeriesDescription: 'Scout',
+    imageProtocolName: '  SRS  ',
+    matchedTemplateName: '-',
+    isRuleMatchFailure: true
+  });
+  check('imageProtocolName alias matches SRS substring', protoImg.template, 'SRS');
+
+  const protoOther = api.mapJobObject({
+    patientName: 'ORANGE, FAKE',
+    patientId: '555555',
+    imageSeriesDescription: 'Scout',
+    imageStudyDescription: 'CT HEAD',
+    protocolName: '1.2 HEAD ROUTINE - MME',
+    matchedTemplateName: '-',
+    isRuleMatchFailure: true,
+    workflowSettings: { id: 'KP_ROS' },
+    creationTime: '2026-11-12T13:00:00'
+  });
+  check('Scout + non-SRS protocol stays unmatched', protoOther.template, '-');
+  check('Scout + non-SRS protocol keeps isRuleMatchFailure', protoOther.isRuleMatchFailure, true);
+  const todayNon = api.summarizeDay([protoOther], 'today', NOW);
+  const yestNon = api.summarizeDay([protoOther], 'yesterday', NOW);
+  check('Scout + non-SRS protocol is unmatched-only', api.unmatchedOnlyPatients(todayNon, yestNon).map(p => p.patient), [P_OTHER]);
+  check('Scout + non-SRS protocol has no matched alert', api.matchedAllPatients(todayNon, yestNon), []);
+
+  const fallback = api.mapJobObject({
+    imageSeriesDescription: 'Scout',
+    imageStudyDescription: 'SRS BRAIN',
+    protocolName: '1.2 HEAD ROUTINE - MME',
+    matchedTemplateName: '-',
+    isRuleMatchFailure: true
+  });
+  check('study-description fallback still applies when protocol has no SRS', fallback.template === 'SRS' && fallback.isRuleMatchFailure === false, true);
+
+  const nonScoutProto = api.mapJobObject({
+    imageSeriesDescription: 'CT HEAD',
+    protocolName: '1.3 SRS BRAIN - MME',
+    matchedTemplateName: '-',
+    isRuleMatchFailure: true
+  });
+  check('non-Scout series with SRS protocol is not overridden', nonScoutProto.template === '-' && nonScoutProto.isRuleMatchFailure === true, true);
+  check('matchOverrideTemplate protocol hit', api.matchOverrideTemplate('Scout', 'FREE TEXT', '1.3 SRS BRAIN - MME'), 'SRS');
+  check('matchOverrideTemplate protocol miss', api.matchOverrideTemplate('Scout', 'FREE TEXT', '1.2 HEAD ROUTINE - MME'), null);
+  check('matchOverrideTemplate study fallback with non-SRS protocol', api.matchOverrideTemplate('Scout', 'SRS BRAIN', '1.2 HEAD ROUTINE - MME'), 'SRS');
 }
 
 {
@@ -713,6 +789,7 @@ function loadApi(html) {
   const scoutYest = rows.filter(r => r.series && r.series.toLowerCase().trim() === 'scout' && r.submitted.indexOf('2026-11-11') !== -1)[0];
   const plain = rows.filter(r => r.series === 'CT HEAD')[0];
   check('DOM Scout row has no study', !!(scoutToday && scoutToday.study == null), true);
+  check('DOM Scout row has no protocol', !!(scoutToday && scoutToday.protocol == null), true);
   check('DOM Scout row is pending override', !!(scoutToday && scoutToday.pendingOverride), true);
   check('DOM folded Scout row is pending override', !!(scoutYest && scoutYest.pendingOverride), true);
   check('DOM non-Scout unmatched row is not pending', !!(plain && !plain.pendingOverride), true);
