@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         0click
 // @namespace    https://github.com/mobility22/0click
-// @version      1.37
+// @version      1.38
 // @description  Read-only AutoContour Zero-Click Jobs History summary
 // @match        http://10.240.61.81:18001/*
 // @updateURL    https://raw.githubusercontent.com/mobility22/0click-userscript/main/0click.user.js
@@ -22,13 +22,13 @@
 // @inject-into  page
 // ==/UserScript==
 
-// 0click 1.37 — AutoContour Zero-Click Jobs History summary (read-only)
+// 0click 1.38 — AutoContour Zero-Click Jobs History summary (read-only)
 
 (function () {
   'use strict';
   const TAG = '[0click]';
-  const SCRIPT_VERSION = '1.37';
-  const PANEL_TITLE = '0click 1.37';
+  const SCRIPT_VERSION = '1.38';
+  const PANEL_TITLE = '0click 1.38';
   const PANEL_ID = 'zclick-panel';
   // (series description, protocol-name substring, template name).
   // Series compared case-insensitively, trimmed; protocol matches if it contains the substring.
@@ -413,6 +413,9 @@
     series: ['imageseriesdescription', 'seriesdescription', 'seriesdesc', 'series', 'seriesname', 'description'],
     study: ['imagestudydescription', 'studydescription', 'study'],
     protocol: ['protocolname', 'imageprotocolname', 'protocol'],
+    imageType: ['imagetype', 'imageimagetype'],
+    scanOptions: ['scanoptions', 'imagescanoptions'],
+    bodyPart: ['bodypartexamined', 'imagebodypartexamined', 'bodypart'],
     workflow: ['workflow', 'workflowname', 'workflowid', 'workflowchart', 'workflowlabel'],
     template: ['matchedtemplatename', 'template', 'templatename', 'matchingtemplate', 'matchedtemplate', 'templatelabel'],
     status: ['status', 'displaystatus', 'jobstatus', 'state', 'jobstate', 'statusname'],
@@ -453,6 +456,114 @@
     if (typeof ws === 'string' && ws) return norm(ws);
     return pickField(obj, KEYS.workflow);
   }
+  function isPlainObject(v) {
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function iterJobFields(obj, maxDepth) {
+    const out = [];
+    if (!isPlainObject(obj)) return out;
+    let level = [{ node: obj, prefix: '' }];
+    const depthLimit = maxDepth == null ? 2 : maxDepth;
+    for (let depth = 0; depth <= depthLimit; depth++) {
+      const nxt = [];
+      for (let i = 0; i < level.length; i++) {
+        const node = level[i].node, prefix = level[i].prefix;
+        if (!isPlainObject(node)) continue;
+        const keys = Object.keys(node);
+        for (let k = 0; k < keys.length; k++) {
+          const key = keys[k];
+          const path = prefix ? prefix + '.' + key : key;
+          const value = node[key];
+          out.push({ path: path, key: key, value: value });
+          if (depth >= depthLimit) continue;
+          if (isPlainObject(value)) nxt.push({ node: value, prefix: path });
+          else if (Array.isArray(value)) {
+            for (let j = 0; j < value.length; j++) {
+              if (isPlainObject(value[j])) {
+                nxt.push({ node: value[j], prefix: path });
+                break;
+              }
+            }
+          }
+        }
+      }
+      level = nxt;
+    }
+    return out;
+  }
+  function jobKeyNames(obj) {
+    const names = [];
+    const seen = Object.create(null);
+    const fields = iterJobFields(obj, 2);
+    for (let i = 0; i < fields.length; i++) {
+      const path = fields[i].path;
+      if (seen[path]) continue;
+      seen[path] = true;
+      names.push(path);
+    }
+    return names;
+  }
+  function protocolKeyNames(obj) {
+    const names = [];
+    const seen = Object.create(null);
+    const fields = iterJobFields(obj, 2);
+    for (let i = 0; i < fields.length; i++) {
+      if (!/protocol/i.test(fields[i].key)) continue;
+      const path = fields[i].path;
+      if (seen[path]) continue;
+      seen[path] = true;
+      names.push(path);
+    }
+    return names;
+  }
+  function firstFieldMatching(obj, keyRe) {
+    const fields = iterJobFields(obj, 2);
+    for (let i = 0; i < fields.length; i++) {
+      if (!keyRe.test(fields[i].key)) continue;
+      const text = scalarText(fields[i].value);
+      if (text) return text;
+    }
+    return '';
+  }
+  function protocolFromJob(obj) {
+    return firstFieldMatching(obj, /protocol/i);
+  }
+  function imageTypeFromJob(obj) {
+    return firstFieldMatching(obj, /imagetype/i);
+  }
+  function scanOptionsFromJob(obj) {
+    return firstFieldMatching(obj, /scanoptions/i);
+  }
+  function bodyPartFromJob(obj) {
+    return firstFieldMatching(obj, /bodypart/i);
+  }
+  function scoutKeysNote(rowOrJob) {
+    if (!rowOrJob || typeof rowOrJob !== 'object') return '';
+    const keys = Array.isArray(rowOrJob.jobKeys) ? rowOrJob.jobKeys : jobKeyNames(rowOrJob);
+    const pkeys = Array.isArray(rowOrJob.protocolKeys) ? rowOrJob.protocolKeys : protocolKeyNames(rowOrJob);
+    return 'protocolKey=' + (pkeys.length ? pkeys.join(',') : 'none') + ' jobKeys=' + keys.join(',');
+  }
+  function logScoutKeyDiagnostics(rows, source) {
+    const seen = Object.create(null);
+    let n = 0;
+    let shapes = 0;
+    for (let i = 0; i < (rows || []).length; i++) {
+      const r = rows[i];
+      if (!seriesMatchesOverride(r && r.series)) continue;
+      n++;
+      if (source && source !== 'api') continue;
+      const note = scoutKeysNote(r);
+      if (!note || seen[note]) continue;
+      seen[note] = true;
+      shapes++;
+      log('scout-keys', note);
+    }
+    if (source && source !== 'api') {
+      if (n) log('scout-keys', 'source=' + source + ' scoutRows=' + n + ' protocolKey=none');
+      return;
+    }
+    if (n) log('scout-keys', 'scoutRows=' + n + ' shapes=' + shapes);
+  }
   function seriesMatchesOverride(series) {
     const seriesN = norm(series).toLowerCase();
     if (!seriesN) return false;
@@ -464,7 +575,7 @@
     }
     return false;
   }
-  function matchOverrideTemplate(series, study, protocol) {
+  function matchOverrideTemplate(series, study, protocol, imageType, scanOptions, bodyPart) {
     const seriesN = norm(series).toLowerCase();
     if (!seriesN) return null;
     const protocolN = norm(protocol).toLowerCase();
@@ -481,6 +592,19 @@
         if (norm(seriesPat).toLowerCase() === seriesN && norm(studyPat).toLowerCase() === studyN) return String(template);
       }
     }
+    if (protocolN) return null;
+    let fallback = null;
+    for (const row of PROTOCOL_OVERRIDES) {
+      if (norm(row[0]).toLowerCase() === seriesN) { fallback = String(row[2]); break; }
+    }
+    if (!fallback) return null;
+    if (studyN && /srs|brain\s*mets?/i.test(studyN)) return fallback;
+    const typeN = norm(imageType);
+    const optsN = norm(scanOptions);
+    const bodyN = norm(bodyPart);
+    const locOrScout = /localizer/i.test(typeN) || /scout/i.test(optsN);
+    const bodyHint = /(?:^|[^A-Za-z])(?:head|brain|srs)(?:$|[^A-Za-z])/i.test(bodyN);
+    if (locOrScout && bodyHint) return fallback;
     return null;
   }
   function formatPatient(obj) {
@@ -495,10 +619,13 @@
     }
     const series = pickField(obj, KEYS.series);
     const study = pickField(obj, KEYS.study);
-    const protocol = pickField(obj, KEYS.protocol);
+    const protocol = protocolFromJob(obj) || pickField(obj, KEYS.protocol);
+    const imageType = imageTypeFromJob(obj) || pickField(obj, KEYS.imageType);
+    const scanOptions = scanOptionsFromJob(obj) || pickField(obj, KEYS.scanOptions);
+    const bodyPart = bodyPartFromJob(obj) || pickField(obj, KEYS.bodyPart);
     let template = pickField(obj, KEYS.template);
     let isFailure = pickBool(obj, KEYS.isRuleMatchFailure);
-    const override = matchOverrideTemplate(series, study, protocol);
+    const override = matchOverrideTemplate(series, study, protocol, imageType, scanOptions, bodyPart);
     if (override) {
       template = override;
       isFailure = false;
@@ -508,6 +635,11 @@
       series: series,
       study: study,
       protocol: protocol,
+      imageType: imageType,
+      scanOptions: scanOptions,
+      bodyPart: bodyPart,
+      jobKeys: jobKeyNames(obj),
+      protocolKeys: protocolKeyNames(obj),
       workflow: workflowFromJob(obj),
       template: template,
       status: pickField(obj, KEYS.status),
@@ -1312,7 +1444,23 @@
     if (text != null && text !== '') node.textContent = text;
     return node;
   }
+  function allScoutRows(group) {
+    const all = ((group && group.matched) || []).concat((group && group.unmatched) || [], (group && group.pending) || []);
+    return all.filter(r => seriesMatchesOverride(r && r.series));
+  }
+  function scoutRowKeysTitle(rows) {
+    const notes = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < (rows || []).length; i++) {
+      const note = scoutKeysNote(rows[i]);
+      if (!note || seen[note]) continue;
+      seen[note] = true;
+      notes.push(note);
+    }
+    return notes.join('\n');
+  }
   function addLines(td, items, kind, patient) {
+
     if (!items.length) {
       td.appendChild(el('span', 'none', '—'));
       return;
@@ -1368,6 +1516,13 @@
         locatePatient(g);
       });
       ptd.appendChild(btn);
+      const scoutRecs = allScoutRows(g);
+      if (scoutRecs.length) {
+        const chip = el('span', 'scout-keys', 'keys');
+        chip.title = scoutRowKeysTitle(scoutRecs);
+        ptd.appendChild(document.createTextNode(' '));
+        ptd.appendChild(chip);
+      }
       tr.appendChild(ptd);
       const utd = el('td', 'unmatched-cell');
       addLines(utd, consolidateUnmatched(g.unmatched), 'unmatched', g.patient);
@@ -1471,6 +1626,7 @@
       'unmatched=' + summary.unmatchedCount,
       'skipped=' + summary.skippedCount
     );
+    logScoutKeyDiagnostics(info.rows, info.source);
     if (!(info.state === 'loading' && info.source !== 'api')) {
       maybeAlertNewUnmatched(today, summarizeDay(info.rows, 'yesterday'));
     }
@@ -1535,6 +1691,7 @@
       'button.patient-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: #0d47a1; text-decoration: underline; cursor: pointer; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; text-align: left; }' +
       'td.time { white-space: nowrap; color: #333; }' +
       '.alert-mark { display: inline-block; margin-right: 4px; background: #ef6c00; color: #fff; font-weight: 800; font-size: 12px; line-height: 1.4; padding: 0 6px; border-radius: 3px; vertical-align: middle; }' +
+      '.scout-keys { display: inline-block; margin-left: 4px; background: #eceff1; color: #37474f; font-weight: 700; font-size: 11px; line-height: 1.4; padding: 0 5px; border-radius: 3px; vertical-align: middle; cursor: default; }' +
       '.locate-note { display: none; padding: 5px 12px; font-size: 13px; color: #b71c1c; flex: 0 0 auto; }' +
       '.cell-lines { display: flex; flex-direction: column; gap: 1px; }' +
       '.cell-line { font-size: 13px; line-height: 1.35; }' +
@@ -2412,7 +2569,7 @@
       groupByPatient, addPanel, renderBody, panelRoot: () => panelShadow,
       parseSubmittedDate, parseSubmittedDateTime, isWithinLastTwoLocalDays, lastTwoDayRange, prevWeekday, isWeekend, setNow, formatLocalDate,
       inferDateFormat, formatDateWith, mapJobObject, rowsFromPayload, pickCollection,
-      MATCH_OVERRIDES, PROTOCOL_OVERRIDES, matchOverrideTemplate, seriesMatchesOverride, workflowFromJob,
+      MATCH_OVERRIDES, PROTOCOL_OVERRIDES, matchOverrideTemplate, seriesMatchesOverride, workflowFromJob, protocolFromJob, jobKeyNames, protocolKeyNames, scoutKeysNote, logScoutKeyDiagnostics, imageTypeFromJob, scanOptionsFromJob, bodyPartFromJob, iterJobFields,
       isAllowedGet, buildExpandedUrls, nextPageUrl, fetchExpanded, considerResponse,
       hookNetwork, getRowsAndSource, resetApiState, sourceLabel, safePath, debugEnabled,
       shortSeriesLabel, consolidateUnmatched, formatMatchedItems, formatLastSubmitted, latestSubmittedText,
